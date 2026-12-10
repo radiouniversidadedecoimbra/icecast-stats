@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stream listeners</title>
+<style>
+  :root { --bg:#fafafa; --fg:#1d1d1f; --muted:#6e6e73; --card:#fff; --line:#e5e5ea; --a:#2563eb; --b:#9ca3af; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#111214; --fg:#ececf0; --muted:#9a9aa3; --card:#1a1b1e; --line:#2c2d31; --a:#60a5fa; --b:#6b7280; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  main { max-width:1100px; margin:0 auto; padding:20px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin-bottom:16px; }
+  .ranges button { border:1px solid var(--line); background:var(--card); color:var(--fg);
+    padding:6px 12px; border-radius:6px; cursor:pointer; margin-right:4px; }
+  .ranges button.on { border-color:var(--a); color:var(--a); }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; margin:16px 0; }
+  .tile, .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .tile .v { font-size:26px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .tile .l { color:var(--muted); font-size:12px; }
+  .card { margin-bottom:16px; }
+  .card h2 { font-size:15px; margin:0 0 10px; }
+  .chartbox { position:relative; height:320px; }
+  .chartbox svg { display:block; width:100%; height:100%; }
+  .chartbox text { fill:var(--muted); font-size:11px; font-variant-numeric:tabular-nums; }
+  .legend { display:flex; gap:16px; justify-content:center; font-size:12px; margin-bottom:6px; }
+  .legend i { display:inline-block; width:18px; height:0; border-top:2px solid var(--a); vertical-align:middle; margin-right:6px; }
+  .legend i.b { border-top:2px solid var(--b); }
+  .tip { position:absolute; pointer-events:none; background:var(--card); border:1px solid var(--line);
+    border-radius:6px; padding:6px 8px; font-size:12px; white-space:nowrap; display:none; box-shadow:0 2px 8px #0002; }
+  .grid2 { display:grid; grid-template-columns:2fr 1fr; gap:16px; }
+  @media (max-width:800px) { .grid2 { grid-template-columns:1fr; } }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { text-align:left; padding:5px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  td.ua { max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); }
+  tr.bot td { opacity:.5; }
+  td.kind { font-size:12px; white-space:nowrap; }
+  td.kind.listener { color:var(--a); }
+  td.kind.relay { color:#b45309; }
+  @media (prefers-color-scheme: dark) { td.kind.relay { color:#f59e0b; } }
+  td.kind.bot { color:var(--muted); }
+  .tag { font-size:11px; padding:1px 6px; border-radius:4px; border:1px solid var(--line); color:var(--muted); }
+  .empty { color:var(--muted); }
+  footer { color:var(--muted); font-size:12px; margin-top:8px; }
+  footer a { color:inherit; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Stream listeners</h1>
+  <div class="sub" id="sub">Loading…</div>
+  <div class="ranges" id="ranges">
+    <button data-h="6">6 h</button><button data-h="24">24 h</button>
+    <button data-h="168">7 days</button><button data-h="720">30 days</button><button data-h="8760">1 year</button>
+  </div>
+
+  <div class="tiles">
+    <div class="tile"><div class="v" id="nowReal">–</div><div class="l">Listening now</div></div>
+    <div class="tile"><div class="v" id="nowTotal">–</div><div class="l">Connections now</div></div>    <div class="tile"><div class="v" id="peakReal">–</div><div class="l" id="peakRealL">Peak listeners</div></div>
+    <div class="tile"><div class="v" id="uniq">–</div><div class="l">Unique real IPs in range</div></div>
+  </div>
+
+  <div class="card">
+    <h2>Listeners over time</h2>
+    <div class="legend"><span><i></i>Probably real</span><span><i class="b"></i>Not real</span></div>
+    <div class="chartbox" id="chart"><div class="tip" id="tip"></div></div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>Connected now</h2>
+      <table><thead><tr><th>IP</th><th>Where</th><th>Network</th><th>Time</th><th>Type</th><th>Player</th></tr></thead>
+      <tbody id="current"></tbody></table>
+    </div>
+    <div class="card">
+      <h2>Countries (unique real IPs)</h2>
+      <table><thead><tr><th>Country</th><th>IPs</th></tr></thead><tbody id="countries"></tbody></table>
+    </div>
+  </div>
+  <footer id="credit"></footer>
+</main>
+
+<script>
+let hours = Number(localStorage.getItem("hours") || 24);
+
+function fmtDur(s) {
+  if (s < 60) return s + "s";
+  if (s < 3600) return Math.floor(s / 60) + "m";
+  return Math.floor(s / 3600) + "h " + Math.floor(s % 3600 / 60) + "m";
+}
+function fmtTime(t, withDate) {
+  const d = new Date(t * 1000);
+  const hm = d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+  return withDate ? d.toLocaleDateString([], {day: "2-digit", month: "short"}) + " " + hm : hm;
+}
+// Build table cells with textContent only: user agents come from strangers.
+function row(cells, cls) {
+  const tr = document.createElement("tr");
+  if (cls) tr.className = cls;
+  for (const c of cells) {
+    const td = document.createElement("td");
+    if (c && typeof c === "object") { td.textContent = c.text; if (c.cls) td.className = c.cls; if (c.title) td.title = c.title; }
+    else td.textContent = c ?? "";
+    tr.appendChild(td);
+  }
+  return tr;
+}
+
+async function load() {
+  let d;
+  try {
+    d = await (await fetch("api/stats?hours=" + hours)).json();
+  } catch (e) {
+    document.getElementById("sub").textContent = "Could not reach the stats server.";
+    return;
+  }
+  const age = d.last_poll ? Math.round((d.now - d.last_poll) / 60) : null;
+  document.getElementById("sub").textContent =
+    d.last_poll ? `Last poll ${fmtTime(d.last_poll, true)}${age > 2 ? ` (${age} min ago — logger or Icecast down?)` : ""}` : "No data yet";
+
+  const cur = d.current;
+  const realNow = cur.filter(c => c.kind !== "bot" && c.connected_s >= d.min_seconds).length;
+  document.getElementById("nowReal").textContent = realNow;
+  document.getElementById("nowTotal").textContent = cur.length;  document.getElementById("peakReal").textContent = d.peak_real ? d.peak_real.real : "–";
+  document.getElementById("peakRealL").textContent =
+    d.peak_real ? `Peak listeners (${fmtTime(d.peak_real.ts, true)})` : "Peak listeners";
+  document.getElementById("uniq").textContent = d.unique_real_ips;
+
+  const tb = document.getElementById("current");
+  tb.replaceChildren(...cur.map(c => row([
+    c.ip,
+    [c.city, c.country].filter(Boolean).join(", ") || "?",
+    {text: (c.asn_org || "") , cls: "ua", title: c.asn_org || ""},
+    fmtDur(c.connected_s),
+    {text: c.kind === "listener" ? (c.connected_s < d.min_seconds ? "new" : "listener")
+           : c.kind === "bot" ? "not real" : c.kind,
+     cls: "kind " + c.kind},
+    {text: c.user_agent || "(empty)", cls: "ua", title: c.user_agent || ""},
+  ], c.kind === "bot" || c.connected_s < d.min_seconds ? "bot" : "")));
+  if (!cur.length) tb.replaceChildren(row([{text: "Nobody connected", cls: "empty"}]));
+
+  const credit = document.getElementById("credit");
+  credit.replaceChildren();
+  if (d.geoip) {
+    const a = document.createElement("a");
+    if (d.geoip === "dbip") { a.href = "https://db-ip.com"; a.textContent = "IP Geolocation by DB-IP"; }
+    else { a.href = "https://www.maxmind.com"; a.textContent = "Includes GeoLite2 data created by MaxMind"; }
+    credit.appendChild(a);
+  }
+
+  const cb = document.getElementById("countries");
+  cb.replaceChildren(...d.countries.map(c => row([c.country === "?" ? "Unknown (no GeoIP data)" : c.country, c.ips])));
+  if (!d.countries.length) cb.replaceChildren(row([{text: "No data", cls: "empty"}]));
+
+  // Rows from the API are [ts, all, real]; chart "not real" (all minus real) next to real, not on top of it.
+  series = d.series.map(p => [p[0], p[1] - p[2], p[2]]);
+  drawChart();
+}
+
+// Self-contained SVG line chart (no external library, so the page works offline).
+// series rows are [ts, not real, probably real].
+let series = [];
+const SVGNS = "http://www.w3.org/2000/svg";
+function el(name, attrs, parent) {
+  const e = document.createElementNS(SVGNS, name);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function drawChart() {
+  const box = document.getElementById("chart"), tip = document.getElementById("tip");
+  box.querySelector("svg")?.remove();
+  tip.style.display = "none";
+  const W = box.clientWidth, H = box.clientHeight, L = 36, R = 10, T = 8, B = 24;
+  const svg = el("svg", {viewBox: `0 0 ${W} ${H}`});
+  box.insertBefore(svg, tip);
+  if (!series.length) {
+    el("text", {x: W / 2, y: H / 2, "text-anchor": "middle"}, svg).textContent = "No data in this range";
+    return;
+  }
+  const t0 = series[0][0], t1 = Math.max(series[series.length - 1][0], t0 + 60);
+  const top = Math.max(1, ...series.map(p => Math.max(p[1], p[2])));
+  const step = [1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000].find(s => top / s <= 5) || Math.ceil(top / 5);
+  const yMax = Math.ceil(top / step) * step;
+  const x = t => L + (t - t0) / (t1 - t0) * (W - L - R);
+  const y = v => T + (1 - v / yMax) * (H - T - B);
+
+  for (let v = 0; v <= yMax; v += step) {
+    el("line", {x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "var(--line)"}, svg);
+    el("text", {x: L - 6, y: y(v) + 4, "text-anchor": "end"}, svg).textContent = v;
+  }
+  const multiDay = hours > 24, nx = Math.max(2, Math.min(8, Math.floor((W - L - R) / 90)));
+  for (let i = 0; i <= nx; i++) {
+    const t = t0 + (t1 - t0) * i / nx;
+    el("text", {x: x(t), y: H - 6, "text-anchor": i === 0 ? "start" : i === nx ? "end" : "middle"}, svg)
+      .textContent = fmtTime(t, multiDay);
+  }
+  // Break the line where polls are missing (gap > 3 poll intervals), like the old chart's spanGaps:false.
+  const gap = 3 * Math.max(60, (t1 - t0) / Math.max(1, series.length - 1));
+  const path = i => series.map((p, k) =>
+    (k === 0 || p[0] - series[k - 1][0] > gap ? "M" : "L") + x(p[0]).toFixed(1) + "," + y(p[i]).toFixed(1)).join("");
+  const segs = path(2).split("M").filter(Boolean);
+  const area = segs.map(s => {
+    const pts = s.split("L"), first = pts[0].split(",")[0], last = pts[pts.length - 1].split(",")[0];
+    return `M${first},${y(0)}L${s}L${last},${y(0)}Z`;
+  }).join("");
+  el("path", {d: area, fill: "var(--a)", "fill-opacity": .13, stroke: "none"}, svg);
+  el("path", {d: path(1), fill: "none", stroke: "var(--b)", "stroke-width": 1.5}, svg);
+  el("path", {d: path(2), fill: "none", stroke: "var(--a)", "stroke-width": 2}, svg);
+
+  const cursor = el("line", {y1: T, y2: H - B, stroke: "var(--muted)", "stroke-width": 1, visibility: "hidden"}, svg);
+  const hit = el("rect", {x: L, y: T, width: W - L - R, height: H - T - B, fill: "transparent"}, svg);
+  hit.onmousemove = ev => {
+    const r = svg.getBoundingClientRect(), mx = ev.clientX - r.left;
+    const t = t0 + (mx - L) / (W - L - R) * (t1 - t0);
+    let lo = 0, hi = series.length - 1;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (series[m][0] < t) lo = m + 1; else hi = m; }
+    if (lo > 0 && t - series[lo - 1][0] < series[lo][0] - t) lo--;
+    const p = series[lo], px = x(p[0]);
+    cursor.setAttribute("x1", px); cursor.setAttribute("x2", px); cursor.setAttribute("visibility", "visible");
+    tip.textContent = "";
+    const line = s => { const div = document.createElement("div"); div.textContent = s; tip.appendChild(div); };
+    line(fmtTime(p[0], true)); line(`Probably real: ${p[2]}`); line(`Not real: ${p[1]}`);
+    tip.style.display = "block";
+    tip.style.left = Math.min(px + 12, W - tip.offsetWidth - 4) + "px";
+    tip.style.top = (T + 4) + "px";
+  };
+  hit.onmouseleave = () => { tip.style.display = "none"; cursor.setAttribute("visibility", "hidden"); };
+}
+let resizeTimer;
+window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(drawChart, 150); });
+
+document.querySelectorAll("#ranges button").forEach(b => {
+  b.classList.toggle("on", Number(b.dataset.h) === hours);
+  b.onclick = () => {
+    hours = Number(b.dataset.h);
+    try { localStorage.setItem("hours", hours); } catch (e) {}
+    document.querySelectorAll("#ranges button").forEach(x => x.classList.toggle("on", x === b));
+    load();
+  };
+});
+load();
+setInterval(load, 60000);
+</script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+[Unit]
+Description=Icecast listener stats (logger + web page)
+After=network-online.target icecast2.service
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/icecast-stats.env
+ExecStart=/usr/bin/python3 /opt/icecast-stats/app/icecast_stats.py
+Restart=always
+RestartSec=10
+# Runs as a throwaway unprivileged user; its data lives in /var/lib/icecast-stats
+DynamicUser=yes
+StateDirectory=icecast-stats
+# Only needed for a PORT below 1024 (e.g. 80)
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
